@@ -1,19 +1,22 @@
 // ==UserScript==
 // @name         WorkCenter + CreateJob Intake Autofill
 // @namespace    http://tampermonkey.net/
-// @version      23.07
-// @description  Combined autofill with load-on-demand RadComboBox support, Division checkboxes, Insurance Carrier, Claim/Policy, Loss Description, robust address/name/phone/date parsing
+// @version      24.00
+// @description  Combined autofill for WorkCenter intake and the Dash Create Claim page (ProviderCreateClaim). Load-on-demand RadComboBox support, Division checkboxes, Insurance Carrier, Claim/Policy, Loss Description, robust address/name/phone/date parsing
 // @updateURL    https://github.com/SBrowningSERVPRO/WCandDashAutofill/raw/main/script.user.js
 // @downloadURL  https://github.com/SBrowningSERVPRO/WCandDashAutofill/raw/main/script.user.js
 // @match        https://workcenter-sp.servpronet.io/intake*
-// @match        https://servpro.ngsapps.net/Enterprise/Module/Job/CreateJob.aspx*
+// @match        https://servpro.ngsapps.net/Enterprise/Module/Job/ProviderCreateClaim.aspx*
 // @grant        none
 // ==/UserScript==
 
 (function() {
     'use strict';
 
-    const SCRIPT_VERSION = "23.07";   // keep in sync with @version above - shown in the panel header
+    const SCRIPT_VERSION = "24.00";   // keep in sync with @version above - shown in the panel header
+
+    // Dash page this script drives (the old CreateJob.aspx was replaced by ProviderCreateClaim.aspx)
+    const isDashCreatePage = () => /\/providercreateclaim\.aspx/i.test(location.pathname);
 
     // ==========================================
     //  FIXED COLUMN INDICES (shared data key format)
@@ -186,7 +189,9 @@ async function findEstimatorMatch(scheduledPMRaw) {
     };
 
     // ==========================================
-    //  CREATEJOB.ASPX - SPECIFIC LOOKUP TABLES
+    //  DASH CREATE CLAIM (ProviderCreateClaim.aspx) - SPECIFIC LOOKUP TABLES
+    //  >>> If a value is not being picked on the Dash page, this is the section to edit. <<<
+    //  Run  IntakeAutofillDebug.dumpOptions()  on the Dash page to list the exact option text of each dropdown.
     // ==========================================
 
     // Which of the 3 "SERVPRO of ___" Office options each franchise belongs to
@@ -213,7 +218,11 @@ async function findEstimatorMatch(scheduledPMRaw) {
         "Loudoun S (LS) 12188": "Arlington"
     };
 
-    // Custom Code (Environmental Code) dropdown text, exactly as it appears on CreateJob.aspx
+    // Text tried on the Dash Office dropdown for a group from officeGroupMap, in order (first hit wins).
+    // The matcher also accepts "contains", so "Chesterfield" will find "SERVPRO of Chesterfield" and vice versa.
+    const officeTextCandidates = group => [`SERVPRO of ${group}`, group];
+
+    // Custom Code (Environmental Code) dropdown text, exactly as it appears on the Dash page
     const customCodeMap = {
         "Chesterfield (C) 5248": "Chesterfield",
         "Richmond (R) 10313": "Richmond",
@@ -235,7 +244,9 @@ async function findEstimatorMatch(scheduledPMRaw) {
         "Loudoun S (LS) 12188": "Loudoun County South"
     };
 
-    // Loss Type -> Secondary Loss Type, keyed by the WC "Type of Loss" value (lowercase)
+    // Loss Type for the Dash "Loss Type" dropdown, keyed by the WC "Type of Loss" value (lowercase).
+    // The new Create Claim page has NO Secondary Loss Type field, so only lossType is used
+    // ("secondary" is kept only for reference).
     const lossTypeMap = {
         "water":      { lossType: "Water",      secondary: "Water Damage Remediation" },
         "sewage":     { lossType: "Water",      secondary: "Water Damage Remediation" },
@@ -257,106 +268,116 @@ async function findEstimatorMatch(scheduledPMRaw) {
     };
     const DEFAULT_LOSS_TYPE = { lossType: "Other", secondary: "Other" };
 
-    // Source of Loss options on CreateJob.aspx (for word-matching against Cause of Loss)
-    const sourceOfLossOptions = ["Air Conditioner","Air Conditioning Condenser Line","Air Conditioning Drain Pan","Aircraft","Angle Stop","Arson","Bath tub","Bidet","Blocked Rain Gutter","Boat","Candle","Car","Chimney","Cigarette","Clogged Drain","Clogged Toilet","Cold Water Supply Line","Dishwasher","Dishwasher Drain Line","Dishwasher Supply Line","Door Leak","Drain Backup","Drain Line","Dryer","Dryer Vent","Electrical","Falling Object","Fire Hydrant","Fire Sprinkler","Fireplace","Fish Tank","Flood","Frozen Pipe Burst","Furnace","Garbage Disposal","Ground Surface Water","Hose Bib","Hot Water Supply Line","Hurricane","HVAC","HVAC Drain Line","HVAC Freeze","HVAC Pan Overflow","HVAC Pump","HVAC/AC Unit","Ice Maker Supply Line","Instant Water Heater","Landscape Irrigation","Landslide","Lightning","MethLab","Microwave","Mine Subsidence","Mudslide","Oil Rags","Other","Patio Drain","Pipe Break","Pipe Leak","Plumbing","Pool System","Pressure Regulator","Refrigerator","Refrigerator Supply Line","Reverse Osmosis System","Roof","Roof Drain","Roof Leak","Septic System","Sewer","Shower","Shower Cartridge","Shower Drain Line","Shower Head","Shower Pan","Shower Supply Line","Shower/Tub Overflow","Sink","Sink Drain Line","Sink hole","Sink Overflow","Sink Supply Line","Slab LeaK","Small Appliance","Snow","Soft Clog Overflow","Space Heater","Sprinkler System","Steam System","Stove Oven","Strong Winds","Sump Pump Failure","Supply Line","Toilet","Toilet Drain Line","Toilet Overflow","Toilet Supply Line","Toilet Tank","Tornado","Tree","Tree Fall","Truck","Unknown","Vandalism","Vehicle","Vehicle Impact","Washing Machine","Washing Machine Drain Line","Washing Machine Supply Line","Water Filter","Water Heater","Water Heater Supply Line","Water Intrusion","Water Logged","Water Main","Wildfire","Wind-Driven Rain","Window Leak"];
+    // Source of Loss options on the Dash page (for word-matching against Cause of Loss).
+    // Copied from the page source of ProviderCreateClaim.aspx (119 options). The matcher prefers the LIVE list
+    // from the dropdown when it is available (see getSourceOfLossOptions), so this is only the fallback.
+    const sourceOfLossOptionsFallback = ["Air Conditioner","Air Conditioning Condenser Line","Air Conditioning Drain Pan","Aircraft","Angle Stop","Arson","Bathtub","Bidet","Blocked Rain Gutter","Boat","Candle","Car","Chimney","Cigarette","Clogged Drain","Clogged Toilet","Cold Water Supply Line","COVID-19","Dishwasher","Dishwasher Drain Line","Dishwasher Supply Line","Door Leak","Drain Backup","Drain Line","Dryer","Dryer Vent","Electrical","Falling Object","Fire Hydrant","Fire Sprinkler","Fireplace","Fish Tank","Flood","Frozen Pipe Burst","Furnace","Garbage Disposal","Ground Surface Water","Hose Bib","Hot Water Supply Line","Hurricane","HVAC","HVAC Drain Line","HVAC Freeze","HVAC Pan Overflow","HVAC Pump","HVAC/AC Unit","Ice Maker Supply Line","Instant Water Heater","Landscape Irrigation","Landslide","Lightning","Meth Lab","Microwave","Mine Subsidence","Mudslide","Oil Rags","Other","Patio Drain","Pipe Break","Pipe Leak","Plumbing","Pool System","Pressure Regulator","Refrigerator","Refrigerator Supply Line","Reverse Osmosis System","Roof","Roof Drain","Roof Leak","Septic System","Sewer","Shower","Shower Cartridge","Shower Drain Line","Shower Head","Shower Pan","Shower Supply Line","Shower/Tub Overflow","Sink","Sink Drain Line","Sink Overflow","Sink Supply Line","Sinkhole","Slab Leak","Small Appliance","Snow","Soft Clog Overflow","Space Heater","Sprinkler System","Steam System","Stove/Oven","Strong Winds","Sump Pump Failure","Supply Line","Toilet","Toilet Drain Line","Toilet Overflow","Toilet Supply Line","Toilet Tank","Tornado","Tree","Tree Fall","Truck","Unknown","Vandalism","Vehicle","Vehicle Impact","Washing Machine","Washing Machine Drain Line","Washing Machine Supply Line","Water Filter","Water Heater","Water Heater Supply Line","Water Intrusion","Water Logged","Water Main","Wildfire","Wind-Driven Rain","Window Leak"];
+    let sourceOfLossOptions = sourceOfLossOptionsFallback;
 
-    // CreateJob.aspx Telerik control client IDs
-    const CJ = {
-        JobName:           "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_JobNameRadTextBox",
-        ReportedBy:        "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_DropDown_ReportedBY",
-        ReferredBy:        "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_DropDown_ReferredBy",
-        LossCategory:      "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBox_LossCategory",
-        LossType:          "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBox_LossType",
-        SecondaryLossType: "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBox_SecondryLossType",
-        SourceOfLoss:      "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_SourceOfLossComboBox",
-        Office:            "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBoxOffice",
-        CustomCode:        "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBoxEnvironmentalCode",
-        DateOfLoss:        "ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_DatePicker_DateOffLoss",
-        Estimator:         "ctl00_ContentPlaceHolder1_JobParentInformation_InternalParticpantsControl_InternalParticipantsList_ctl00_EstimatorComboBox",
-        InsuranceCarrier:  "ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemCompanyParticipantCombobox_3",
-        TPACompany:        "ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemCompanyParticipantCombobox_23",
-        SelfPayCheckBox:   "ctl00_ContentPlaceHolder1_JobParentInformation_SelfPayJobCheckBox",
-        ClaimNumber:       "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_ClaimNumber",
-        PolicyNumber:      "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_PolicyNumber",
-        LossDescription:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_LossDescription",
+    // ---- Dash control client IDs ----
+    // Every control on ProviderCreateClaim.aspx shares one prefix; each entry below is just the suffix.
+    // If Dash renames the prefix again, change CP once.
+    const CP = "ctl00_ContentPlaceHolder1_ProviderCreateClaim_";
+    const CJ_SUFFIX = {
+        JobName:           "JobNameRadTextBox",
+        ReportedBy:        "DropDown_ReportedBY",
+        ReferredBy:        "DropDown_ReferredBy",
+        LossCategory:      "DropDown_LossCatgory",            // (sic) Dash spells it "Catgory"
+        LossType:          "DropDown_LossType",
+        SourceOfLoss:      "SourceOfLossComboBox",
+        Office:            "DropDown_ProviderOffice",
+        CustomCode:        "DropDown_CustomCode",
+        DateOfLoss:        "DatePicker_DateOffLoss",
+        Estimator:         "InternalParticpantsControl_InternalParticipantsList_ctl00_EstimatorComboBox",
+        InsuranceCarrier:  "ExternalParticipants_SystemCompanyParticipantCombobox_3",
+        TPACompany:        "ExternalParticipants_SystemCompanyParticipantCombobox_23",
+        ClaimNumber:       "TextBox_ClaimNumber",
+        PolicyNumber:      "TextBox_PolicyNumber",
+        LossDescription:   "TextBox_LossDescription",
         // Customer Information (= billing)
-    CustFirstName:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_FirstName",
-    CustLastName:    "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_LastName",
-    CustEmail:       "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_Email",
-    CustAddress:     "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_Address_Input",
-    CustZip:         "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_Zip",
-    CustCity:        "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_City",
-    CustState:       "ctl00_ContentPlaceHolder1_JobParentInformation_DropDown_State",
-    CustMainPhone:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_MainPhone",
-    SameAsCustomer:  "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_SameIndividualAddress",
-    // Job Address (= loss)
-    LossFirstName:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_FirstNameLoss",
-    LossLastName:    "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_LastNameLoss",
-    LossAddress:     "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_AddressLoss_Input",
-    LossZip:         "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_ZipLoss",
-    LossCity:        "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CityLoss",
-    LossState:       "ctl00_ContentPlaceHolder1_JobParentInformation_DropDown_StateLoss",
-    LossMainPhone:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_MainPhoneLoss",
-    // Commercial: Customer As Company Information (= billing)
-    CompanyCustomerSearch: "ctl00_ContentPlaceHolder1_JobParentInformation_DropDown_CompanyCustomer",
-    CompanyName:      "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyName",
-    CompanyEmail:     "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyEmail",
-    CompanyAddress:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyAddress_Input",
-    CompanyZip:       "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyZip",
-    CompanyCity:      "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyCity",
-    CompanyState:     "ctl00_ContentPlaceHolder1_JobParentInformation_DropDown_CompanyState",
-    CompanyMainPhone: "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyMainPhone",
-    // Commercial: Company Job Address Information (= loss); POC name goes here
-    CompanyJobSameAddr:   "ctl00_ContentPlaceHolder1_JobParentInformation_checkBox_SameCompanyAddress",
-    CompanyLossFirstName: "ctl00_ContentPlaceHolder1_JobParentInformation_RadTextBox_NewContactForOfficeFirstName",
-    CompanyLossLastName:  "ctl00_ContentPlaceHolder1_JobParentInformation_RadTextBox_NewContactForOfficeLastName",
-    CompanyAddressLoss:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyAddressLoss_Input",
-    CompanyZipLoss:       "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyZipLoss",
-    CompanyCityLoss:      "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyCityLoss",
-    CompanyStateLoss:     "ctl00_ContentPlaceHolder1_JobParentInformation_DropDown_CompanyStateLoss",
-    CompanyMainPhoneLoss: "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CompanyMainPhoneLoss",
-    CCFirstName:  "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CCFirstName",
-    CCLastName:   "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CCLastName",
-    CCMainPhone:  "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_CCMainPhone",
-    ContactEmail: "ctl00_ContentPlaceHolder1_JobParentInformation_TextBox_ContactEmail",
+        IndividualRadio: "RadioButton_IndividualCustomer",
+        CompanyRadio:    "RadioButton_CompanyCustomer",
+        CustFirstName:   "TextBox_FirstName",
+        CustLastName:    "TextBox_LastName",
+        CustEmail:       "TextBox_Email",
+        CustAddress:     "TextBox_Address_Input",
+        CustZip:         "TextBox_Zip",
+        CustCity:        "TextBox_City",
+        CustState:       "DropDown_State",
+        CustMainPhone:   "TextBox_MainPhone",
+        SameAsCustomer:  "CheckBox_SameIndividualAddress",
+        // Job Address (= loss)
+        LossFirstName:   "TextBox_FirstNameLoss",
+        LossLastName:    "TextBox_LastNameLoss",
+        LossAddress:     "TextBox_AddressLoss_Input",
+        LossZip:         "TextBox_ZipLoss",
+        LossCity:        "TextBox_CityLoss",
+        LossState:       "DropDown_StateLoss",
+        LossMainPhone:   "TextBox_MainPhoneLoss",
+        // Commercial: Customer As Company Information (= billing)
+        CompanyCustomerSearch: "DropDown_CompanyCustomer",
+        CompanyName:      "TextBox_CompanyName",
+        CompanyEmail:     "TextBox_CompanyEmail",
+        CompanyAddress:   "TextBox_CompanyAddress_Input",
+        CompanyZip:       "TextBox_CompanyZip",
+        CompanyCity:      "TextBox_CompanyCity",
+        CompanyState:     "DropDown_CompanyState",
+        CompanyMainPhone: "TextBox_CompanyMainPhone",
+        // Commercial: Company Job Address Information (= loss); POC name goes here
+        CompanyJobSameAddr:   "checkBox_SameCompanyAddress",
+        CompanyLossFirstName: "RadTextBox_NewContactForOfficeFirstName",
+        CompanyLossLastName:  "RadTextBox_NewContactForOfficeLastName",
+        CompanyAddressLoss:   "TextBox_CompanyAddressLoss_Input",
+        CompanyZipLoss:       "TextBox_CompanyZipLoss",
+        CompanyCityLoss:      "TextBox_CompanyCityLoss",
+        CompanyStateLoss:     "DropDown_CompanyStateLoss",
+        CompanyMainPhoneLoss: "TextBox_CompanyMainPhoneLoss",
+        CCFirstName:  "TextBox_CCFirstName",
+        CCLastName:   "TextBox_CCLastName",
+        CCMainPhone:  "TextBox_CCMainPhone",
+        ContactEmail: "TextBox_ContactEmail"
     };
+    const CJ = {};
+    for (const k of Object.keys(CJ_SUFFIX)) CJ[k] = CP + CJ_SUFFIX[k];
 
-    // Division checkboxes (label -> checkbox element id)
-    const DIVISION_CHECKBOXES = {
-        "Mold":              "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_0",
-        "Duct Cleaning":     "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_1",
-        "Other":             "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_2",
-        "Contents":          "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_3",
-        "Reconstruction":    "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_4",
-        "Pending":           "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_5",
-        "Biohazard":         "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_6",
-        "Fire":              "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_7",
-        "Water":             "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_8",
-        "Temporary Repairs": "ctl00_ContentPlaceHolder1_JobParentInformation_CheckBox_RequiredServices_9"
-    };
+    // Division checkboxes. The Dash page now lists these 12 services (labels as shown next to the checkboxes);
+    // the checkbox is found by its label text, so reordering on the page can't break it.
+    const DIVISION_LABELS = ["BioHazard", "Consulting", "Contents", "Fire/Water", "General Cleaning", "Mold Remediation",
+        "Other", "Reconstruction", "Structural Cleaning", "Temporary Repairs", "Warranty", "Water Mitigation"];
 
-    // Type of Loss (from data key) -> Division checkbox label
+    // Type of Loss (from data key) -> Division checkbox label (must be one of DIVISION_LABELS)
     const divisionMap = {
-        "water":          "Water",
-        "sewage":         "Water",
-        "storm":          "Water",
-        "fire":           "Fire",
-        "mold":           "Mold",
-        "bio hazard":     "Biohazard",
-        "biohazard":      "Biohazard",
+        "water":          "Water Mitigation",
+        "sewage":         "Water Mitigation",
+        "storm":          "Water Mitigation",
+        "fire":           "Fire/Water",
+        "mold":           "Mold Remediation",
+        "bio hazard":     "BioHazard",
+        "biohazard":      "BioHazard",
         "reconstruction": "Reconstruction",
-        "duct cleaning":  "Duct Cleaning",
-        "duct":           "Duct Cleaning",
+        "duct cleaning":  "General Cleaning",
+        "duct":           "General Cleaning",
         "contents":       "Contents",
         "temporary repairs": "Temporary Repairs",
-        "flood":          "Water",
-        "sewer":          "Water",
-        "smoke":          "Fire",
-        "soot":           "Fire",
-        "trauma":         "Biohazard",
-        "hoarding":       "Biohazard"
+        "flood":          "Water Mitigation",
+        "sewer":          "Water Mitigation",
+        "smoke":          "Fire/Water",
+        "soot":           "Fire/Water",
+        "trauma":         "BioHazard",
+        "hoarding":       "BioHazard"
     };
     const DEFAULT_DIVISION = "Other";
+
+    // Find a Division checkbox by its label text (case-insensitive, trims whitespace)
+    function findDivisionCheckbox(labelText) {
+        const want = String(labelText || "").toLowerCase().replace(/\s+/g, ' ').trim();
+        if (!want) return null;
+        const labels = document.querySelectorAll(`label[for^="${CP}CheckBox_RequiredServices_"]`);
+        for (const l of labels) {
+            if ((l.textContent || "").toLowerCase().replace(/\s+/g, ' ').trim() === want) return document.getElementById(l.getAttribute('for'));
+        }
+        return null;
+    }
 
     // ==========================================
     //  SHARED NORMALIZERS (data key values, names, phones, emails, dates)
@@ -368,7 +389,7 @@ async function findEstimatorMatch(scheduledPMRaw) {
     const PLACEHOLDER_VALUES = new Set(["", "n/a", "na", "n.a.", "none", "null", "undefined", "tbd", "tba", "-", "--", "—", "?", "not applicable", "not available", "not provided", "nil"]);
     function cleanValue(v) {
         if (v === undefined || v === null) return "";
-        let s = String(v).replace(/ /g, " ").trim();
+        let s = String(v).replace(/\u00a0/g, " ").trim();
         return PLACEHOLDER_VALUES.has(s.toLowerCase()) ? "" : s;
     }
 
@@ -399,7 +420,7 @@ async function findEstimatorMatch(scheduledPMRaw) {
         return null;
     }
 
-    // Name splitting shared by WorkCenter + CreateJob so both pages get the same First / Last.
+    // Name splitting shared by WorkCenter + Dash so both pages get the same First / Last.
     // Handles "First Last", "First M. Last", "Last, First", "Mr. John Smith Jr.", "John Smith (Property Manager)", "John Smith - ABC Corp"
     const NAME_PREFIXES = new Set(["mr", "mrs", "ms", "miss", "mx", "dr", "rev", "prof", "capt", "sgt", "lt", "col", "hon"]);
     const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "esq", "phd", "md", "dds", "cpa"]);
@@ -449,7 +470,6 @@ async function findEstimatorMatch(scheduledPMRaw) {
     }
 
     // Date column -> JS Date (local midnight). Accepts an Excel serial ("45945"), "10/14/2025", "10-14-25", "2025-10-14", or anything Date can parse.
-    // (Previously a "10/14/2025" string was run through parseFloat -> 10 -> Jan 10 1900.)
     function parseDataDate(raw) {
         const s = cleanValue(raw);
         if (!s) return null;
@@ -467,7 +487,7 @@ async function findEstimatorMatch(scheduledPMRaw) {
     }
 
     // Resolve the loss/billing pair, honoring "same as ..." shorthand in either field.
-    // billingSameAsLoss drives the "Same as Customer" checkbox (CreateJob) / "Same as Caller" kicker (WorkCenter).
+    // billingSameAsLoss drives the "Same as Customer" checkbox (Dash) / "Same as Caller" kicker (WorkCenter).
     function resolveAddressPair(lossRaw, billingRaw) {
         let loss = cleanValue(lossRaw), billing = cleanValue(billingRaw);
         const saysSame = s => /\bsame\b/i.test(s) && !/\d/.test(s);   // "Same as loss", but not "123 Same St"
@@ -607,10 +627,10 @@ async function findEstimatorMatch(scheduledPMRaw) {
     //  SHARED HELPER FUNCTIONS
     // ==========================================
 
-        const sleep = ms => new Promise(r => setTimeout(r, ms));
-    // Plain RadInput textbox setter (for First/Last/Email/Zip/City)
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
     // Zip -> wait for the page's zip lookup -> THEN city + state
-    // ids = { zip, city, state } (CJ keys' element ids), parsed = parseAddress() result
+    // ids = { zip, city, state } (CJ element ids), parsed = parseAddress() result
     async function fillZipCityState(ids, parsed) {
         const stEl = document.getElementById(ids.state);
         const stateVal = () => { const c = stEl && getCurrentDropdownValue(stEl); return (c && c.value) || ""; };
@@ -646,7 +666,8 @@ async function findEstimatorMatch(scheduledPMRaw) {
         }
     }
 
-function setPlainTextBox(id, value) {
+    // Plain RadInput textbox setter (for First/Last/Email/Zip/City)
+    function setPlainTextBox(id, value) {
         if (!value) return;
         let el = document.getElementById(id);
         if (!el) return;
@@ -729,7 +750,6 @@ function setPlainTextBox(id, value) {
     }
 
     // Excel serial -> local-midnight JS Date. Uses UTC getters so it is correct in any timezone
-    // (the old "+1 day" trick only worked west of UTC).
     function excelDateToJSDate(serial) {
         serial = parseFloat(serial);
         if (!serial || isNaN(serial)) return null;
@@ -818,7 +838,7 @@ function setPlainTextBox(id, value) {
         const result = { street: "", city: "", state: "", zip: "" };
         if (!raw) return result;
 
-        let cleanStr = String(raw).replace(/ /g, ' ')
+        let cleanStr = String(raw).replace(/\u00a0/g, ' ')
             .replace(/\s*[\r\n]+\s*/g, ', ')                       // multi-line paste -> comma separated
             .replace(/\s+/g, ' ').trim();
         cleanStr = cleanStr.replace(/[,\s]*\b(U\.?S\.?A?\.?|United States(?: of America)?)\s*$/i, '').trim();
@@ -979,7 +999,7 @@ function setPlainTextBox(id, value) {
         return null;
     }
 
-        // Commits a value to the KO observable bound to the element (reads its data-bind), then fires DOM events.
+    // Commits a value to the KO observable bound to the element (reads its data-bind), then fires DOM events.
     function setKOValue(selector, value, verify = false) {
         if (value === undefined || value === null || value === "") return false;
         const el = document.querySelector(selector);
@@ -1204,7 +1224,8 @@ function setPlainTextBox(id, value) {
         return reportedBy;
     }
 
-    // Reported By for CreateJob - maps to the combo's EXACT option text
+    // Reported By for the Dash page - maps to the combo's option text.
+    // (Check the live list with IntakeAutofillDebug.dumpOptions() if a value stops matching.)
     function mapReportedByCreateJob(reportedByRaw, isCommercial) {
         let r = (reportedByRaw || "").toLowerCase().trim();
 
@@ -1227,7 +1248,7 @@ function setPlainTextBox(id, value) {
         return isCommercial ? "Facility or Building Manager" : "Homeowner";
     }
 
-    // Referred By for CreateJob - returns the combo's actual display text to search for
+    // Referred By for the Dash page - returns the combo's actual display text to search for
     function mapReferredByCreateJob(referredByRaw) {
         let refLower = (referredByRaw || "").toLowerCase().trim();
         if (!refLower) return null;
@@ -1238,7 +1259,7 @@ function setPlainTextBox(id, value) {
         return null;
     }
 
-    // --- TPA Company for CreateJob - derived from "How did you hear about SERVPRO?" ---
+    // --- TPA Company for Dash - derived from "How did you hear about SERVPRO?" ---
     // Option text as it appears in the TPA Company combo. If the live list spells one differently, change it here.
     const TPA_OPTIONS = { ALACRITY: "Alacrity", WESTHILL: "Westhill", HQ: "SERVPRO HQ", CC: "Contractor Connection" };
     // Exact item values captured from the live TPA Company combo (Oct 2026), used when the load-on-demand lookup
@@ -1271,7 +1292,7 @@ function setPlainTextBox(id, value) {
     }
 
     // Select the TPA Company by text, wait for the page to settle, and pin the known item value if the control
-    // did not keep the selection. Runs from the CreateJob fill; also callable from the console:
+    // did not keep the selection. Runs from the Dash fill; also callable from the console:
     //   IntakeAutofillDebug.fillTPACompany("Contractor Connection")
     async function fillTPACompany(tpa) {
         if (!tpa) return false;
@@ -1321,7 +1342,7 @@ function setPlainTextBox(id, value) {
     }
 
     // ==========================================
-    //  CREATEJOB.ASPX HELPER FUNCTIONS (Telerik RadComboBox)
+    //  DASH HELPER FUNCTIONS (Telerik RadComboBox)
     // ==========================================
     // Trigger the page's own ZIP->Country/State/County lookup
     function triggerZipBind(zipFieldId) {
@@ -1424,8 +1445,9 @@ function setPlainTextBox(id, value) {
         return false;
     }
 
-    // LOAD-ON-DEMAND combos (ReportedBy, ReferredBy, CustomCode, LossType, SecondaryLossType, Estimator, InsuranceCarrier):
-    // their item list is EMPTY until the server is asked for items. Strategy:
+    // LOAD-ON-DEMAND combos. On the Dash page nearly every dropdown (Office, Loss Type, Custom Code, Reported By,
+    // Referred By, Estimator, Insurance Carrier, TPA, State...) has an EMPTY item list until the server is asked.
+    // Strategy:
     // 1. If items are already loaded, match directly.
     // 2. Otherwise call combo.requestItems(filterText) and match inside the itemsRequested event.
     // 3. If filtered request finds nothing, retry once with an empty filter (loads full list).
@@ -1528,6 +1550,21 @@ function setPlainTextBox(id, value) {
         }
     }
 
+    // Use the live Source of Loss list from the Dash dropdown when it is there (it is preloaded on the page),
+    // otherwise the copy above. Keeps the matcher correct if Dash renames an option.
+    function refreshSourceOfLossOptions() {
+        sourceOfLossOptions = sourceOfLossOptionsFallback;
+        try {
+            const combo = window.$find && window.$find(CJ.SourceOfLoss);
+            if (combo && combo.get_items) {
+                const items = combo.get_items(), n = items.get_count(), live = [];
+                for (let i = 0; i < n; i++) { const t = (items.getItem(i).get_text() || "").trim(); if (t) live.push(t); }
+                if (live.length > 20) sourceOfLossOptions = live;
+            }
+        } catch (e) {}
+        return sourceOfLossOptions;
+    }
+
     // Cause of Loss -> Source of Loss matcher. Tiers, most reliable first:
     //   1. a full option phrase found as whole words (longest first), upgraded to a longer option when the text
     //      also contains its extra words ("supply line under the sink" -> "Sink Supply Line")
@@ -1596,14 +1633,17 @@ function setPlainTextBox(id, value) {
             [/\bfridge\b/, "Refrigerator"],
             [/\bdisposal\b/, "Garbage Disposal"],
             [/\bwax ring\b/, "Toilet"],
-            [/\bslab\b/, "Slab LeaK"],
+            [/\bslab\b/, "Slab Leak"],
             [/\bground\s?water\b|\bsurface water\b|\bseep(age|ing)?\b/, "Ground Surface Water"],
             [/\b(wind|storm)[\s-]*driven rain\b/, "Wind-Driven Rain"],
             [/\bice dam\b/, "Snow"],
-            [/\b(kitchen|grease|cooking|stove|oven) fire\b|\bstove\b|\boven\b/, "Stove Oven"],
+            [/\b(kitchen|grease|cooking|stove|oven) fire\b|\bstove\b|\boven\b/, "Stove/Oven"],
             [/\b(car|truck|vehicle|auto)\b.*\b(hit|struck|crash|impact|into)\b/, "Vehicle Impact"],
             [/\bwater main\b|\bmain line\b/, "Water Main"],
-            [/\bback(ed)?\s?up\b/, "Drain Backup"]
+            [/\bback(ed)?\s?up\b/, "Drain Backup"],
+            [/\bcovid\b|\bcorona\s?virus\b/, "COVID-19"],
+            [/\bmeth\b/, "Meth Lab"],
+            [/\bsink\s?hole\b/, "Sinkhole"]
         ];
         for (let [re, opt] of specificSynonyms) if (re.test(text)) return opt;
 
@@ -1613,7 +1653,7 @@ function setPlainTextBox(id, value) {
 
         // 4. Broad single-word synonyms
         const broadSynonyms = [
-            [/\bbath\s?tub\b|\btub\b/, "Bath tub"],
+            [/\bbath\s?tub\b|\btub\b/, "Bathtub"],
             [/\bflood/, "Flood"],
             [/\bwind\b|\bwindy\b/, "Strong Winds"],
             [/\bsnow\b/, "Snow"],
@@ -1993,7 +2033,7 @@ function setPlainTextBox(id, value) {
                 let contactAddressRaw = billingAddressRaw;  // resolveAddressPair already substituted the loss address when billing was blank / "same as loss"
 
                 setTimeout(() => {
-                    // Same First / Last split as CreateJob (last word = last name; prefixes, suffixes and "(role)" stripped)
+                    // Same First / Last split as Dash (last word = last name; prefixes, suffixes and "(role)" stripped)
                     let firstNameEl = document.getElementById('txtFirstName');
                     if (firstNameEl) {
                         firstNameEl.value = callerParts.first;
@@ -2158,9 +2198,9 @@ function setPlainTextBox(id, value) {
     }
 
     // ==========================================
-    //  CREATEJOB.ASPX AUTOFILL
+    //  DASH CREATE CLAIM (ProviderCreateClaim.aspx) AUTOFILL
     // ==========================================
-    async function autofillCreateJob(data) {
+    async function autofillDash(data) {
         const callerName = data[COLUMN.CallerName] || "";
         const callerParts = splitName(callerName);
         const phone = extractPhone(data[COLUMN.Phone]) || extractPhone(data[COLUMN.AdditionalPhone]);   // 10 digits or ""
@@ -2193,14 +2233,14 @@ function setPlainTextBox(id, value) {
 
         // Customer (= billing). If billing is "same as loss" (or blank), Customer gets the loss address.
         let custAddr = billingSame ? lossParsed : parseAddress(billingAddressRaw);
-        console.log("CJ addresses:", addresses, "loss parsed:", lossParsed, "billing parsed:", custAddr);
+        console.log("Dash addresses:", addresses, "loss parsed:", lossParsed, "billing parsed:", custAddr);
 
         let isCommercial = propertyType.toLowerCase().includes('com');
         let bizName = data[COLUMN.BusinessName] || "";
 
         if (isCommercial) {
             // Ensure Company Customer mode is active
-            let companyRadio = document.getElementById("ctl00_ContentPlaceHolder1_JobParentInformation_RadioButton_CompanyCustomer");
+            let companyRadio = document.getElementById(CJ.CompanyRadio);
             if (companyRadio && !companyRadio.checked) {
                 companyRadio.click();
                 await new Promise(r => setTimeout(r, 800));
@@ -2256,6 +2296,11 @@ function setPlainTextBox(id, value) {
             }
         } else {
             // ---- RESIDENTIAL: individual customer fill ----
+            let individualRadio = document.getElementById(CJ.IndividualRadio);
+            if (individualRadio && !individualRadio.checked) {
+                individualRadio.click();
+                await new Promise(r => setTimeout(r, 800));
+            }
             setPlainTextBox(CJ.CustFirstName, custFirst);
             setPlainTextBox(CJ.CustLastName,  custLast);
             setPlainTextBox(CJ.CustEmail,     email);
@@ -2281,7 +2326,7 @@ function setPlainTextBox(id, value) {
             }
         }
 
-        console.log("=== CreateJob DEBUG INFO ===");
+        console.log("=== Dash DEBUG INFO ===");
         console.log("callerName (Job Name):", callerName, "->", callerParts, "phone:", phone, "email:", email);
         console.log("reportedByRaw:", reportedByRaw, "referredByRaw:", referredByRaw);
         console.log("typeOfLoss:", typeOfLoss, "causeOfLoss:", causeOfLoss);
@@ -2292,10 +2337,13 @@ function setPlainTextBox(id, value) {
         let jobName = isCommercial ? (bizName || callerName) : callerName;
         setRadTextBoxValue(CJ.JobName, jobName);
 
-        // 2. Loss Category (Residential / Commercial) - preloaded combo
+        // 2. Loss Category (Residential / Commercial / Multi Family / Government) - preloaded combo
+        let ptLower = propertyType.toLowerCase();
         let lossCategory = "";
-        if (propertyType.toLowerCase().includes('com')) lossCategory = "Commercial";
-        else if (propertyType.toLowerCase().includes('res')) lossCategory = "Residential";
+        if (ptLower.includes('multi')) lossCategory = "Multi Family";
+        else if (ptLower.includes('gov')) lossCategory = "Government";
+        else if (ptLower.includes('com')) lossCategory = "Commercial";
+        else if (ptLower.includes('res')) lossCategory = "Residential";
 
         let lossCategoryEl = document.getElementById(CJ.LossCategory);
         if (lossCategoryEl && lossCategory) setRadComboByText(lossCategoryEl, lossCategory, true);
@@ -2305,7 +2353,7 @@ function setPlainTextBox(id, value) {
         if (lossDateJS) setRadDate(CJ.DateOfLoss, lossDateJS);
         else if (dateOfLossRaw) console.log(`⚠ Could not parse Date of Loss "${dateOfLossRaw}"`);
 
-// 4. Reported By / Referred By - LOAD ON DEMAND combos
+        // 4. Reported By / Referred By - LOAD ON DEMAND combos
         let reportedByCJ = mapReportedByCreateJob(reportedByRaw, isCommercial);
         await setLoadOnDemandCombo(CJ.ReportedBy, reportedByCJ);
         console.log("Reported By ->", reportedByCJ);
@@ -2362,16 +2410,21 @@ function setPlainTextBox(id, value) {
             console.log("Referred By: nothing mapped - set to Other");
         }
 
-        // 5. Zip-based lookups: Office Name (preloaded) + Custom Code (load-on-demand)
+        // 5. Zip-based lookups: Office (load-on-demand on Dash) + Custom Code (load-on-demand)
         let franchiseKey = resolveFranchise(lossParsed.zip, lossParsed.city, data[COLUMN.EnvironmentalCode]);
         console.log("Parsed loss address:", lossParsed, "-> franchise:", franchiseKey);
         if (!franchiseKey) console.log("⚠ No franchise resolved - Office / Custom Code left untouched");
 
         if (franchiseKey) {
             let group = officeGroupMap[franchiseKey];
-            if (group) {
-                let officeEl = document.getElementById(CJ.Office);
-                if (officeEl) setRadComboByText(officeEl, `SERVPRO of ${group}`, true);
+            if (group && document.getElementById(CJ.Office)) {
+                let officeOk = false;
+                for (const candidate of officeTextCandidates(group)) {
+                    officeOk = await setLoadOnDemandCombo(CJ.Office, candidate);
+                    if (officeOk) break;
+                }
+                if (!officeOk) console.log(`✗ Office: nothing matched ${officeTextCandidates(group).join(' / ')} - run IntakeAutofillDebug.dumpOptions('Office')`);
+                await sleep(800);   // the Estimator / participant autofill reacts to Office changes; give it a moment
             }
             let customCodeText = customCodeMap[franchiseKey];
             if (customCodeText) {
@@ -2379,15 +2432,14 @@ function setPlainTextBox(id, value) {
             }
         }
 
-        // 6. Loss Type & Secondary Loss Type - LOAD ON DEMAND, and they cascade from Loss Category,
-        //    so give the page a moment after Loss Category was set before requesting items.
+        // 6. Loss Type - LOAD ON DEMAND, and it cascades from Loss Category, so give the page a moment after
+        //    Loss Category was set before requesting items. (The new page has no Secondary Loss Type.)
         let lossTypeInfo = lookupByKeyword(lossTypeMap, typeOfLoss) || DEFAULT_LOSS_TYPE;
         await new Promise(r => setTimeout(r, 800));
         await setLoadOnDemandCombo(CJ.LossType, lossTypeInfo.lossType);
-        await new Promise(r => setTimeout(r, 500));
-        await setLoadOnDemandCombo(CJ.SecondaryLossType, lossTypeInfo.secondary);
 
         // 7. Source of Loss - preloaded combo; word-boundary matcher, falls back to "Other"
+        refreshSourceOfLossOptions();
         let sourceMatch = matchSourceOfLoss(causeOfLoss, typeOfLoss) || "Other";
         console.log("Cause of Loss:", causeOfLoss, "-> Source of Loss:", sourceMatch);
         let sourceEl = document.getElementById(CJ.SourceOfLoss);
@@ -2398,19 +2450,20 @@ function setPlainTextBox(id, value) {
             }
         }
 
-// 8. Internal Participants: ONLY the Estimator box (= Scheduled PM). The rest cascade on their own.
-if (scheduledPM !== "**NOT ASSIGNED**") {
-    let estimatorMatch = await findEstimatorMatch(scheduledPM);
-    if (estimatorMatch) {
-        let estimatorEl = document.getElementById(CJ.Estimator);
-        if (estimatorEl) {
-            setDropdownValue(estimatorEl, estimatorMatch.Value, estimatorMatch.Text, true);
-            console.log(`✓ Estimator: "${scheduledPM}" -> "${estimatorMatch.Text}" (${estimatorMatch.Value})`);
+        // 8. Internal Participants: ONLY the Estimator box (= Scheduled PM). The rest cascade on their own
+        //    (the separate "SERVPRO Office Auto-Fill" script reacts to the Estimator / Office changes).
+        if (scheduledPM !== "**NOT ASSIGNED**") {
+            let estimatorMatch = await findEstimatorMatch(scheduledPM);
+            if (estimatorMatch) {
+                let estimatorEl = document.getElementById(CJ.Estimator);
+                if (estimatorEl) {
+                    setDropdownValue(estimatorEl, estimatorMatch.Value, estimatorMatch.Text, true);
+                    console.log(`✓ Estimator: "${scheduledPM}" -> "${estimatorMatch.Text}" (${estimatorMatch.Value})`);
+                }
+            } else {
+                console.log(`✗ No Estimator match for "${scheduledPM}"`);
+            }
         }
-    } else {
-        console.log(`✗ No Estimator match for "${scheduledPM}"`);
-    }
-}
 
         // 9. External Participants: ONLY Insurance Carrier - "Self-Pay" or the carrier name
         let carrierTarget = isSelfPay ? "Self-Pay" : insuranceCarrier;
@@ -2434,11 +2487,11 @@ if (scheduledPM !== "**NOT ASSIGNED**") {
         if (claimNum) setRadTextBoxValue(CJ.ClaimNumber, claimNum);
         if (policyNum) setRadTextBoxValue(CJ.PolicyNumber, policyNum);
 
-        // 11. Division checkboxes - based on Type of Loss
+        // 11. Division checkboxes - based on Type of Loss (found by label text)
         let divisionLabel = lookupByKeyword(divisionMap, typeOfLoss) || DEFAULT_DIVISION;
-        let divCheckboxId = DIVISION_CHECKBOXES[divisionLabel];
-        let divCheckbox = divCheckboxId ? document.getElementById(divCheckboxId) : null;
-        if (divCheckbox && !divCheckbox.checked) {
+        let divCheckbox = findDivisionCheckbox(divisionLabel);
+        if (!divCheckbox) console.log(`✗ Division checkbox "${divisionLabel}" not found on the page`);
+        else if (!divCheckbox.checked) {
             divCheckbox.click();
             console.log("✓ Division checked:", divisionLabel);
         }
@@ -2458,7 +2511,7 @@ if (scheduledPM !== "**NOT ASSIGNED**") {
         }
 
         // NOTE: Payment Services section intentionally untouched.
-        console.log("=== CreateJob autofill complete ===");
+        console.log("=== Dash autofill complete ===");
     }
 
     // ==========================================
@@ -2476,8 +2529,8 @@ if (scheduledPM !== "**NOT ASSIGNED**") {
         btn.disabled = true;
         btn.style.opacity = '0.6';
         try {
-            if (location.pathname.toLowerCase().includes('/createjob.aspx')) {
-                await autofillCreateJob(data);
+            if (isDashCreatePage()) {
+                await autofillDash(data);
             } else {
                 autofillWorkCenter(data);
                 await sleep(10000);   // WorkCenter fills on timers; hold the button so a second click can't double-fire them
@@ -2493,12 +2546,44 @@ if (scheduledPM !== "**NOT ASSIGNED**") {
         }
     });
 
+    // Lists the options of the Dash dropdowns whose text the script has to match (Office, Loss Type, Custom Code,
+    // Reported By, TPA, Loss Category, Source of Loss ...). Run on the Dash page:
+    //   await IntakeAutofillDebug.dumpOptions()               -> the usual set
+    //   await IntakeAutofillDebug.dumpOptions('Office')       -> one (or an array of keys from CJ)
+    // Also prints one JSON line you can copy and paste back.
+    async function dumpOptions(which) {
+        const keys = which ? [].concat(which) : ['Office', 'LossCategory', 'LossType', 'CustomCode', 'ReportedBy', 'TPACompany', 'SourceOfLoss'];
+        const out = {};
+        for (const key of keys) {
+            const id = CJ[key];
+            const combo = id && window.$find ? window.$find(id) : null;
+            if (!combo) { console.warn(`[dumpOptions] ${key}: combo not found`); continue; }
+            if (combo.get_items().get_count() === 0) {
+                try { combo.requestItems('', false); } catch (e) { console.warn(`[dumpOptions] ${key}: requestItems failed`, e.message); }
+                let last = -1;
+                for (let i = 0; i < 25; i++) {               // wait up to ~7s for the list to stop growing
+                    await sleep(300);
+                    const n = combo.get_items().get_count();
+                    if (n > 0 && n === last) break;
+                    last = n;
+                }
+            }
+            const items = combo.get_items(), list = [];
+            for (let i = 0; i < items.get_count(); i++) list.push((items.getItem(i).get_text() || '').trim());
+            out[key] = list;
+            console.log(`[dumpOptions] ${key} (${list.length}):`, list);
+        }
+        console.log('[dumpOptions] JSON:', JSON.stringify(out));
+        return out;
+    }
+
     // Console access for testing the parsers on this page: IntakeAutofillDebug.parseAddress("123 Main St Richmond VA 23220")
     window.IntakeAutofillDebug = {
         parseAddress, splitName, extractPhone, extractEmail, parseDataDate, excelDateToJSDate, parseDataKey, cleanValue,
         resolveAddressPair, resolveFranchise, stateCandidates, matchSourceOfLoss, lookupByKeyword, lossTypeMap, divisionMap,
         mapReportedBy, mapReportedByCreateJob, mapReferredBy, mapReferredByCreateJob, mapTPA, fillTPACompany,
         setLoadOnDemandCombo, getCurrentDropdownValue, SCRIPT_VERSION,
-        matchWorkCenterCauseOfLoss, wcCauseListFor, WC_CAUSE_OF_LOSS
+        matchWorkCenterCauseOfLoss, wcCauseListFor, WC_CAUSE_OF_LOSS,
+        dumpOptions, findDivisionCheckbox, refreshSourceOfLossOptions, CJ
     };
 })();
