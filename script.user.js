@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorkCenter + CreateJob Intake Autofill
 // @namespace    http://tampermonkey.net/
-// @version      24.00
+// @version      24.02
 // @description  Combined autofill for WorkCenter intake and the Dash Create Claim page (ProviderCreateClaim). Load-on-demand RadComboBox support, Division checkboxes, Insurance Carrier, Claim/Policy, Loss Description, robust address/name/phone/date parsing
 // @updateURL    https://github.com/SBrowningSERVPRO/WCandDashAutofill/raw/main/script.user.js
 // @downloadURL  https://github.com/SBrowningSERVPRO/WCandDashAutofill/raw/main/script.user.js
@@ -13,7 +13,7 @@
 (function() {
     'use strict';
 
-    const SCRIPT_VERSION = "24.00";   // keep in sync with @version above - shown in the panel header
+    const SCRIPT_VERSION = "24.02";   // keep in sync with @version above - shown in the panel header
 
     // Dash page this script drives (the old CreateJob.aspx was replaced by ProviderCreateClaim.aspx)
     const isDashCreatePage = () => /\/providercreateclaim\.aspx/i.test(location.pathname);
@@ -1476,8 +1476,9 @@ async function findEstimatorMatch(scheduledPMRaw) {
                 for (let i = 0; i < count; i++) {
                     let item = items.getItem(i);
                     let t = (item.get_text() || "").toLowerCase().trim();
-                    if (!t || t.includes("select")) continue;
+                    if (!t || t.includes("select") || !/[a-z0-9]/.test(t)) continue;   // skip blank / ", " rows
                     if (t.includes(target) || target.includes(t)) return item;
+
                 }
                 return null;
             }
@@ -2450,34 +2451,35 @@ async function findEstimatorMatch(scheduledPMRaw) {
             }
         }
 
-        // 8. Internal Participants: ONLY the Estimator box (= Scheduled PM). The rest cascade on their own
-        //    (the separate "SERVPRO Office Auto-Fill" script reacts to the Estimator / Office changes).
+        // 8. Estimator (= Scheduled PM): filter by last name, select the item whose VALUE matches
         if (scheduledPM !== "**NOT ASSIGNED**") {
-            let estimatorMatch = await findEstimatorMatch(scheduledPM);
-            if (estimatorMatch) {
-                let estimatorEl = document.getElementById(CJ.Estimator);
-                if (estimatorEl) {
-                    setDropdownValue(estimatorEl, estimatorMatch.Value, estimatorMatch.Text, true);
-                    console.log(`✓ Estimator: "${scheduledPM}" -> "${estimatorMatch.Text}" (${estimatorMatch.Value})`);
-                }
-            } else {
-                console.log(`✗ No Estimator match for "${scheduledPM}"`);
-            }
+            await sleep(3000);
+            let ok = false;
+            try {
+                const m = await findEstimatorMatch(scheduledPM);
+                const combo = window.$find && window.$find(CJ.Estimator);
+                if (m && combo) {
+                    const lastName = m.Text.split(",")[0].trim();
+                    ok = await new Promise(resolve => {
+                        const handler = () => {
+                            combo.remove_itemsRequested(handler);
+                            const items = combo.get_items();
+                            for (let i = 0; i < items.get_count(); i++) {
+                                const it = items.getItem(i);
+                                if (String(it.get_value()) === String(m.Value)) { it.select(); return resolve(it.get_text()); }
+                            }
+                            resolve(false);
+                        };
+                        combo.add_itemsRequested(handler);
+                        try { combo.requestItems(lastName, false); }
+                        catch (e) { combo.remove_itemsRequested(handler); resolve(false); }
+                        setTimeout(() => { combo.remove_itemsRequested(handler); resolve(false); }, 6000);
+                    });
+                    console.log(ok ? `✓ Estimator: "${scheduledPM}" -> "${ok}"` : `✗ Item ${m.Value} not in combo results for "${lastName}"`);
+                } else console.log(`✗ No Estimator match for "${scheduledPM}"`);
+            } catch (e) { console.log("Estimator step failed:", e.message); }
+            await sleep(1500);   // let the Office Auto-Fill cascade finish
         }
-
-        // 9. External Participants: ONLY Insurance Carrier - "Self-Pay" or the carrier name
-        let carrierTarget = isSelfPay ? "Self-Pay" : insuranceCarrier;
-        if (carrierTarget) {
-            let carrierOk = await setLoadOnDemandCombo(CJ.InsuranceCarrier, carrierTarget);
-            if (!carrierOk && isSelfPay) {
-                let carrierEl = document.getElementById(CJ.InsuranceCarrier);
-                if (carrierEl) {
-                    setDropdownValue(carrierEl, "1171692", "Self-Pay", true);
-                    console.log("✓ Insurance Carrier set via known-value fallback (Self-Pay / 1171692)");
-                }
-            }
-        }
-
         // 9b. TPA Company (Alacrity / Westhill / SERVPRO HQ / Contractor Connection) from "How did you hear about SERVPRO?"
         const tpa = mapTPA(referredByRaw, data[COLUMN.ServproHQRef]);
         console.log("TPA Company:", referredByRaw, "| HQ ref:", data[COLUMN.ServproHQRef], "->", tpa);
